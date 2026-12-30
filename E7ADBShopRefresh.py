@@ -259,17 +259,18 @@ class E7ADBShopRefresh:
             sys.exit(0)
 
     def takeScreenshot(self):
-        adb_process = subprocess.run([self.adb_path] + self.device_args + ['exec-out', 'screencap','-p'], stdout=subprocess.PIPE, check=True, timeout=30)
-        img_array = np.frombuffer(adb_process.stdout, dtype=np.uint8)
-        screenshot = cv2.imdecode(img_array, cv2.IMREAD_GRAYSCALE)
-        # ims = cv2.resize(screenshot, (960, 540))
-        # cv2.imshow('image window', ims)
-        # cv2.waitKey(0)
-        # cv2.destroyAllWindows()
-        if screenshot is None:
-            raise RuntimeError('ADB returned an invalid screenshot')
+        # ADB occasionally returns a fully black frame; capture again so no row is missed.
+        for _ in range(4):
+            adb_process = subprocess.run([self.adb_path] + self.device_args + ['exec-out', 'screencap','-p'], stdout=subprocess.PIPE, check=True, timeout=30)
+            img_array = np.frombuffer(adb_process.stdout, dtype=np.uint8)
+            screenshot = cv2.imdecode(img_array, cv2.IMREAD_GRAYSCALE)
+            if screenshot is None:
+                raise RuntimeError('ADB returned an invalid screenshot')
+            if screenshot.max() > 0:
+                break
+            time.sleep(0.2)
         return screenshot
-    
+
     def showOffsetArea(self, x, y, imshow_title = "Debug", text_desc = ''):
 
         #Grab a color image
