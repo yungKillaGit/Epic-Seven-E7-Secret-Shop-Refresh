@@ -307,6 +307,7 @@ class E7ADBShopRefresh:
         deadline = None if timeout is None else time.monotonic() + timeout
         last_launch = 0
         waiting = False
+        game_interrupted = False
         while self.loop_active:
             if deadline is not None and time.monotonic() >= deadline:
                 raise RuntimeError('Shop did not return after the action; check the last action before restarting.')
@@ -315,9 +316,11 @@ class E7ADBShopRefresh:
                 if self.isShopScreen(screenshot):
                     if waiting:
                         if timeout is not None:
-                            raise ShopStateChanged('Shop returned after an interrupted action; check the action before resuming.')
-                        self.shop_recovered = True
-                        print('Shop is visible again; rechecking from the top.')
+                            if game_interrupted:
+                                raise ShopStateChanged('Shop returned after an interrupted action; check the action before resuming.')
+                        else:
+                            self.shop_recovered = True
+                            print('Shop is visible again; rechecking from the top.')
                     return screenshot
                 if not waiting:
                     print('Shop is not visible; paused. Open Secret Shop to resume.')
@@ -325,17 +328,19 @@ class E7ADBShopRefresh:
                 if time.monotonic() - last_launch >= 30:
                     result = subprocess.run([self.adb_path] + self.device_args + ['shell', 'pidof', 'com.stove.epic7.google'], capture_output=True, timeout=30)
                     if not result.stdout.strip():
+                        game_interrupted = True
                         print('Game is not running; requesting launch. Return to Secret Shop to resume.')
                         subprocess.run([self.adb_path] + self.device_args + ['shell', 'monkey', '-p', 'com.stove.epic7.google', '1'], capture_output=True, timeout=30)
                     last_launch = time.monotonic()
             except (subprocess.SubprocessError, OSError, RuntimeError) as exc:
+                game_interrupted = True
                 if not waiting:
                     print(f'Waiting for ADB / shop: {exc}')
                     waiting = True
                 if self.ip_port and time.monotonic() - last_launch >= 30:
                     subprocess.run([self.adb_path, 'connect', self.ip_port], capture_output=True, timeout=30)
                     last_launch = time.monotonic()
-            time.sleep(3)
+            time.sleep(0.3 if timeout is not None else 3)
         return None
 
     def showOffsetArea(self, x, y, imshow_title = "Debug", text_desc = ''):

@@ -30,8 +30,13 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(adb.call_count, 2)
         self.assertIn('monkey', adb.call_args.args[0])
 
-    def test_interrupted_purchase_does_not_resume_as_success(self):
+    def test_purchase_animation_is_not_an_interruption(self):
         with patch.object(self.shop, 'takeScreenshot', side_effect=[self.bad, self.good]), patch('E7ADBShopRefresh.subprocess.run', return_value=Mock(stdout=b'1234')), patch('E7ADBShopRefresh.time.sleep'):
+            self.assertIs(self.shop.waitForShop(timeout=10), self.good)
+
+    def test_game_exit_during_purchase_stays_uncertain(self):
+        results = [Mock(stdout=b''), Mock(stdout=b'')]
+        with patch.object(self.shop, 'takeScreenshot', side_effect=[self.bad, self.good]), patch('E7ADBShopRefresh.subprocess.run', side_effect=results), patch('E7ADBShopRefresh.time.sleep'):
             with self.assertRaises(ShopStateChanged):
                 self.shop.waitForShop(timeout=10)
 
