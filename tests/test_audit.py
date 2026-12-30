@@ -9,14 +9,6 @@ import E7ADBShopRefresh as module
 from E7ADBShopRefresh import E7ADBShopRefresh, E7Inventory
 
 class AuditTests(unittest.TestCase):
-    def setUp(self):
-        with patch.object(E7ADBShopRefresh, 'checkScreenDimension'):
-            self.shop = E7ADBShopRefresh(stop_refresh_key=None)
-        self.shop.loop_active = True
-        self.normal = np.zeros((1080,1920), dtype=np.uint8)
-        title=self.shop.shop_title
-        self.normal[20:20+title.shape[0],95:95+title.shape[1]]=title
-
     def test_budget_rejects_unbounded_values(self):
         for budget in (float('nan'),float('inf'),-1):
             with self.subTest(budget=budget), self.assertRaises(ValueError):

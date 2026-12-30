@@ -29,23 +29,13 @@ class BottomRowTests(unittest.TestCase):
                 image=self.screen(key,905,available=False)
                 self.assertIsNone(self.shop.findItemPosition(image,self.shop.storage.inventory[key].image))
 
-    def test_purchase_is_counted_only_after_row_goes_sold_out(self):
-        key='Mystic medal'
-        self.shop.loop_active=True
-        before=self.screen(key,905)
-        after=self.screen(key,905,available=False)
-        with patch.object(self.shop,'clickBuy') as buy, patch.object(self.shop,'waitForShop',return_value=after), patch.object(self.shop,'writeCheckpoint'):
-            self.shop.buyVisibleItems(before)
-        self.assertEqual(buy.call_count,1)
-        self.assertEqual(self.shop.storage.inventory[key].count,1)
-
-    def test_failed_purchase_is_not_counted(self):
+    def test_one_row_is_attempted_only_once_even_if_unchanged(self):
         key='Mystic medal'
         self.shop.loop_active=True
         screen=self.screen(key,905)
-        with patch.object(self.shop,'clickBuy'), patch.object(self.shop,'waitForShop',return_value=screen), patch.object(self.shop,'writeCheckpoint'):
-            with self.assertRaises(RuntimeError): self.shop.buyVisibleItems(screen)
-        self.assertEqual(self.shop.storage.inventory[key].count,0)
-        self.assertEqual(self.shop.pending_action,'buy Mystic medal')
+        with patch.object(self.shop,'clickBuy') as buy, patch.object(self.shop,'takeScreenshot',return_value=screen), patch.object(self.shop,'writeCheckpoint'):
+            self.shop.buyVisibleItems(screen)
+        self.assertEqual(buy.call_count,1)
+        self.assertEqual(self.shop.storage.inventory[key].count,1)
 
 if __name__ == '__main__': unittest.main()

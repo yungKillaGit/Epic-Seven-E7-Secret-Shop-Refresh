@@ -180,6 +180,6 @@ by turning off auto placement, you can move the emulator to another monitor (Aft
 
 ### ADB interruption handling
 
-The ADB script waits until the English Secret Shop title is visible before it starts or resumes a cycle. If the game process disappears while waiting, it requests that Android launch the game again. Return to Secret Shop to resume; the script does not navigate login or menus automatically. If the shop disappears during an action, the script stops to avoid repeating an uncertain purchase or refresh.
+The ADB script sends actions without checking that the shop is visible. If the game closes or a dialog is missed, it may continue sending actions or count purchases and refreshes that did not happen. ADB errors still terminate the run. Keep the shop open and inspect the game if a run is interrupted.
 
-During each run `ShopRefreshHistory/ADB_checkpoint.json` records the current budget, attempted purchases and refreshes, and any action in progress. The file is overwritten when a new run starts. On interruption, inspect it and the in-game currency before starting again: ADB command success and the counters do not prove that the game completed an action. The summary is also written to the CSV on normal exit or an exception. Windows sleep is inhibited only while the script runs.
+During each run `ShopRefreshHistory/ADB_checkpoint.json` records the current budget, attempted purchases and refreshes, and any action in progress. The file is overwritten when a new run starts. On interruption, inspect it and the in-game currency before starting again. The summary is also written to the CSV on normal exit or an exception. Windows sleep is inhibited only while the script runs.
