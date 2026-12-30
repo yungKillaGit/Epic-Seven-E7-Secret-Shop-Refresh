@@ -2,7 +2,7 @@
 from unittest.mock import Mock, patch
 import cv2
 import numpy as np
-from E7ADBShopRefresh import E7ADBShopRefresh
+from E7ADBShopRefresh import E7ADBShopRefresh, ShopStateChanged
 
 class RecoveryTests(unittest.TestCase):
     def setUp(self):
@@ -21,6 +21,7 @@ class RecoveryTests(unittest.TestCase):
     def test_waits_without_clicking_while_wrong_screen(self):
         with patch.object(self.shop, 'takeScreenshot', side_effect=[self.bad, self.good]), patch('E7ADBShopRefresh.subprocess.run', return_value=Mock(stdout=b'1234')), patch('E7ADBShopRefresh.time.sleep'):
             self.assertIs(self.shop.waitForShop(), self.good)
+            self.assertTrue(self.shop.shop_recovered)
 
     def test_relaunches_missing_game_then_waits_for_shop(self):
         results = [Mock(stdout=b''), Mock(stdout=b'')]
@@ -28,6 +29,11 @@ class RecoveryTests(unittest.TestCase):
             self.assertIs(self.shop.waitForShop(), self.good)
         self.assertEqual(adb.call_count, 2)
         self.assertIn('monkey', adb.call_args.args[0])
+
+    def test_interrupted_purchase_does_not_resume_as_success(self):
+        with patch.object(self.shop, 'takeScreenshot', side_effect=[self.bad, self.good]), patch('E7ADBShopRefresh.subprocess.run', return_value=Mock(stdout=b'1234')), patch('E7ADBShopRefresh.time.sleep'):
+            with self.assertRaises(ShopStateChanged):
+                self.shop.waitForShop(timeout=10)
 
     def test_run_saves_progress_on_failure(self):
         self.shop.refresh_count = 3

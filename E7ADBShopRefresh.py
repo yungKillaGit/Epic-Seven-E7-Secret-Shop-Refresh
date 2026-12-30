@@ -14,6 +14,10 @@ import random
 import configparser
 import json
 import ctypes
+import math
+
+class ShopStateChanged(Exception):
+    """The shop reappeared after an action whose outcome is unknown."""
 
 class E7Item:
     def __init__(self, image=None, price=0, count=0):
@@ -71,23 +75,28 @@ class E7Inventory:
         history_file = 'ADB_History.csv'
 
         path = os.path.join(res_folder, history_file)
-        if not os.path.isfile(path):
-            with open(path, 'w', newline='') as file:
-                writer = csv.writer(file)
-                column_name = ['Duration', 'Skystone spent', 'Gold spent']
-                column_name.extend(self.getName())
-                writer.writerow(column_name)
-        with open(path, 'a', newline='') as file:
-            writer = csv.writer(file)
-            data = [duration, skystone_spent, self.getTotalCost()]
-            data.extend(self.getCount())
-            writer.writerow(data)
+        columns = ['Duration', 'Skystone spent', 'Gold spent'] + self.getName()
+        if os.path.isfile(path):
+            with open(path, 'r', newline='', encoding='utf-8') as file:
+                header = next(csv.reader(file), None)
+            if not header or not set(columns).issubset(header):
+                raise RuntimeError('History columns do not match current items; preserve the existing file and choose a new history file.')
+        else:
+            header = columns
+            with open(path, 'w', newline='', encoding='utf-8') as file:
+                csv.writer(file).writerow(header)
+        row = {'Duration': duration, 'Skystone spent': skystone_spent, 'Gold spent': self.getTotalCost()}
+        row.update({name: item.count for name, item in self.inventory.items()})
+        with open(path, 'a', newline='', encoding='utf-8') as file:
+            csv.DictWriter(file, fieldnames=header).writerow(row)
 
 class E7ADBShopRefresh:
     def __init__(self, tap_sleep:float = 0.3, budget=None, ip_port=None, stop_refresh_key='esc', random_offset = False, debug=False):
         self.loop_active = False
         self.end_of_refresh = True
         self.tap_sleep = tap_sleep
+        if budget is not None and (not isinstance(budget, (int, float)) or not math.isfinite(budget) or budget < 0):
+            raise ValueError('Budget must be a finite non-negative number')
         self.budget = budget
         self.ip_port = ip_port
         self.stop_refresh_key = stop_refresh_key
@@ -101,6 +110,7 @@ class E7ADBShopRefresh:
         self.device_args = [] if ip_port is None else ['-s', ip_port]
         self.refresh_count = 0
         self.pending_action = None
+        self.shop_recovered = False
         self.keyboard_thread = (threading.Thread(target=self.checkKeyPress, daemon=True)
                                 if self.stop_refresh_key else None)
         self.adb_path = os.path.join('adb-assets','platform-tools', 'adb')
@@ -151,6 +161,7 @@ class E7ADBShopRefresh:
 
     def refreshShop(self):
         self.waitForShop()
+        self.shop_recovered = False
         # Normalize the starting position only once; refreshing resets the list.
         if self.loop_active:
             self.scrollShop(to_bottom=False)
@@ -165,6 +176,10 @@ class E7ADBShopRefresh:
             if not self.loop_active: break
             screenshot = self.waitForShop()
             if screenshot is None: break
+            if self.shop_recovered:
+                self.shop_recovered = False
+                self.scrollShop(to_bottom=False)
+                continue
             self.buyVisibleItems(screenshot)
             if not self.loop_active: break
 
@@ -172,6 +187,10 @@ class E7ADBShopRefresh:
             self.scrollShop(to_bottom=True)
             screenshot = self.waitForShop()
             if screenshot is None: break
+            if self.shop_recovered:
+                self.shop_recovered = False
+                self.scrollShop(to_bottom=False)
+                continue
             self.buyVisibleItems(screenshot)
 
             #print every 10% progress
@@ -279,8 +298,10 @@ class E7ADBShopRefresh:
         return title_visible and (allow_dialog or np.mean(screenshot[20:78, 95:315]) >= 40)
 
     def requireShop(self, allow_dialog=False):
-        if not self.isShopScreen(self.takeScreenshot(), allow_dialog=allow_dialog):
+        screenshot = self.takeScreenshot()
+        if not self.isShopScreen(screenshot, allow_dialog=allow_dialog):
             raise RuntimeError('Shop is not visible. Stopped before sending another action; verify the last action and budget before resuming.')
+        return screenshot
 
     def waitForShop(self, timeout=None):
         deadline = None if timeout is None else time.monotonic() + timeout
@@ -293,7 +314,10 @@ class E7ADBShopRefresh:
                 screenshot = self.takeScreenshot()
                 if self.isShopScreen(screenshot):
                     if waiting:
-                        print('Shop is visible again; resuming.')
+                        if timeout is not None:
+                            raise ShopStateChanged('Shop returned after an interrupted action; check the action before resuming.')
+                        self.shop_recovered = True
+                        print('Shop is visible again; rechecking from the top.')
                     return screenshot
                 if not waiting:
                     print('Shop is not visible; paused. Open Secret Shop to resume.')
@@ -461,14 +485,11 @@ class E7ADBShopRefresh:
         return True
 
 def getDevices(print_output):
-        check_devices = subprocess.run([adb_path, 'devices'], capture_output=True, text=True)
-        if print_output: print(check_devices.stdout)
-        lines = check_devices.stdout.splitlines()
-        devices = []
-        for line in lines[1:-1]:
-            seq = line.split('\t')
-            devices.append(seq[0])
-        return devices
+    check_devices = subprocess.run([adb_path, 'devices'], capture_output=True, text=True, check=True, timeout=30)
+    if print_output:
+        print(check_devices.stdout)
+    return [parts[0] for line in check_devices.stdout.splitlines()[1:]
+            if len(parts := line.split()) >= 2 and parts[1] == 'device']
 
 CONFIG_FILE = "ADBconfig.ini"
 
@@ -578,7 +599,7 @@ if __name__ == '__main__':
         debug = True
         print()
         print('Debug mode:')
-        print('Program will buy friendship bookmarks for testing purpose')
+        print('Debug mode can buy covenant bookmarks and mystic medals and spend skystones')
         print('It will pause to generate a image window - will show up in the taskbar')
         print('If the click area shown is not within the UI button, do not use the randomize click feature')
         print('Closing the image window will continue to refresh action')
@@ -589,7 +610,7 @@ if __name__ == '__main__':
     #setting
     stop_refresh_key = 'esc'
     if debug:
-        print('Keep looking at image until friendship bookmark or any bm is purchased')
+        print('Check the displayed click areas; the program may buy target items')
         print('Use "esc" key to exit in debug mode')
     else:
         print("Input the key that you want to use to stop refresh (0-9 a-z /.,';[]) ")
@@ -629,10 +650,13 @@ if __name__ == '__main__':
             print('Default to 100 skystone for debug testing')
         else:
             budget = float(input('Amount of skystone that you want to spend: '))
-    except:
-        print('invalid input, default to 1000 skystone budget')
-        budget = 1000
-    
+    except (ValueError, OverflowError):
+        print('Invalid budget; no refresh started.')
+        sys.exit(1)
+    if not math.isfinite(budget) or budget < 0:
+        print('Budget must be a finite non-negative number; no refresh started.')
+        sys.exit(1)
+
     if not debug:
         print()
         saveConfigFile(tap_sleep=tap_sleep, budget=budget, stop_refresh_key=stop_refresh_key, random_offset=random_offset)
