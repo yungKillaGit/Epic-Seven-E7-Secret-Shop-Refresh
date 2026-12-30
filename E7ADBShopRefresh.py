@@ -151,61 +151,28 @@ class E7ADBShopRefresh:
 
     def refreshShop(self):
         self.waitForShop()
+        # Normalize the starting position only once; refreshing resets the list.
+        if self.loop_active:
+            self.scrollShop(to_bottom=False)
         #time needed for item to drop in after refresh (0.5 second loading + drop 1 second)
         sliding_time = 1.5
         milestone = self.budget//10 if self.budget is not None else 0
-        #swipe location
-        x1 = 0.6250 * self.screenwidth
-        y1 = 0.7481 * self.screenheight
-        y2 = 0.3629 * self.screenheight
         #refresh loop
         while self.loop_active:
 
             time.sleep(sliding_time)
-            brought = set()
 
             if not self.loop_active: break
-            #look at shop (page 1)
             screenshot = self.waitForShop()
             if screenshot is None: break
-            #print(len(self.storage.inventory.items()))
-            for key, value in self.storage.inventory.items():
-                pos = self.findItemPosition(screenshot, value.image)
-                if pos is not None:
-                    self.pending_action = f'buy {key}'
-                    self.writeCheckpoint('running')
-                    self.clickBuy(pos)
-                    value.count += 1
-                    self.pending_action = None
-                    self.writeCheckpoint('running')
-                    brought.add(key)
-
+            self.buyVisibleItems(screenshot)
             if not self.loop_active: break
-            
-            #swipe
-            #debug
-            if self.debug:
-                self.showOffsetArea(x1, y1, "Please check if red rectangle is in a scrollable area", "start scroll area")    
 
-            self.requireShop()
-            xoff, yoff = self.generateOffset()
-            adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'swipe', str(x1+xoff), str(y1+yoff), str(x1+xoff), str(y2+yoff)], check=True, timeout=30)
-            #wait for action to complete
-            time.sleep(1)
-
-            if not self.loop_active: break
-            #look at shop (page 2)
+            # The last row is included in the full-height search area.
+            self.scrollShop(to_bottom=True)
             screenshot = self.waitForShop()
             if screenshot is None: break
-            for key, value in self.storage.inventory.items():
-                pos = self.findItemPosition(screenshot, value.image)
-                if pos is not None and key not in brought:
-                    self.pending_action = f'buy {key}'
-                    self.writeCheckpoint('running')
-                    self.clickBuy(pos)
-                    value.count += 1
-                    self.pending_action = None
-                    self.writeCheckpoint('running')
+            self.buyVisibleItems(screenshot)
 
             #print every 10% progress
             if self.budget is not None and self.budget >= 30 and self.refresh_count*3 >= milestone and not self.debug:
@@ -229,6 +196,35 @@ class E7ADBShopRefresh:
         self.loop_active = False
         if self.budget is not None and self.refresh_count * 3 >= self.budget - 2: print('100%') 
     
+    def scrollShop(self, to_bottom):
+        self.requireShop()
+        xoff, yoff = self.generateOffset()
+        x = int(self.screenwidth * 0.625 + xoff)
+        start = int(self.screenheight * (0.7481 if to_bottom else 0.3629) + yoff)
+        end = int(self.screenheight * (0.3629 if to_bottom else 0.7481) + yoff)
+        subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'swipe', str(x), str(start), str(x), str(end), '400'], check=True, timeout=30)
+        time.sleep(1)
+
+    def buyVisibleItems(self, screenshot):
+        for key, item in self.storage.inventory.items():
+            while self.loop_active:
+                pos = self.findItemPosition(screenshot, item.image)
+                if pos is None:
+                    break
+                self.pending_action = f'buy {key}'
+                self.writeCheckpoint('running')
+                self.clickBuy(pos)
+                screenshot = self.waitForShop(timeout=10)
+                if screenshot is None:
+                    raise RuntimeError('Stopped during purchase; check the last action.')
+                y = int(pos[1])
+                button = screenshot[max(0, y-30):min(self.screenheight, y+30), 1600:1860]
+                if not button.size or np.mean(button) >= 35:
+                    raise RuntimeError(f'Could not verify purchase of {key}; check the game before resuming.')
+                item.count += 1
+                self.pending_action = None
+                self.writeCheckpoint('running')
+
     def writeCheckpoint(self, status):
         folder = 'ShopRefreshHistory'
         os.makedirs(folder, exist_ok=True)
@@ -274,21 +270,25 @@ class E7ADBShopRefresh:
             raise RuntimeError('ADB returned an invalid screenshot')
         return screenshot
     
-    def isShopScreen(self, screenshot):
+    def isShopScreen(self, screenshot, allow_dialog=False):
         if screenshot is None or screenshot.shape != (self.screenheight, self.screenwidth):
             return False
         region = screenshot[0:100, 60:340]
         result = cv2.matchTemplate(region, self.shop_title, cv2.TM_CCOEFF_NORMED)
-        return cv2.minMaxLoc(result)[1] >= 0.85
+        title_visible = cv2.minMaxLoc(result)[1] >= 0.85
+        return title_visible and (allow_dialog or np.mean(screenshot[20:78, 95:315]) >= 40)
 
-    def requireShop(self):
-        if not self.isShopScreen(self.takeScreenshot()):
+    def requireShop(self, allow_dialog=False):
+        if not self.isShopScreen(self.takeScreenshot(), allow_dialog=allow_dialog):
             raise RuntimeError('Shop is not visible. Stopped before sending another action; verify the last action and budget before resuming.')
 
-    def waitForShop(self):
+    def waitForShop(self, timeout=None):
+        deadline = None if timeout is None else time.monotonic() + timeout
         last_launch = 0
         waiting = False
         while self.loop_active:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise RuntimeError('Shop did not return after the action; check the last action before restarting.')
             try:
                 screenshot = self.takeScreenshot()
                 if self.isShopScreen(screenshot):
@@ -365,7 +365,7 @@ class E7ADBShopRefresh:
 
     def findItemPosition(self, screen_image, item_image):
         # Search only the item column so reward popups cannot be mistaken for shop rows.
-        x1, y1, x2, y2 = 780, 110, 1000, 1000
+        x1, y1, x2, y2 = 780, 110, 1000, self.screenheight
         area = screen_image[y1:y2, x1:x2]
         result = cv2.matchTemplate(area, item_image, cv2.TM_CCOEFF_NORMED)
         while True:
@@ -428,7 +428,7 @@ class E7ADBShopRefresh:
         #debug
         if self.debug: self.showOffsetArea(x, y, "Please check if red rectangle is within buy button's border", "click buy area")
 
-        self.requireShop()
+        self.requireShop(allow_dialog=True)
         adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x+xoff), str(y+yoff)], check=True, timeout=30)
         time.sleep(self.tap_sleep)
         #loading sleep
@@ -455,7 +455,7 @@ class E7ADBShopRefresh:
         #debug
         if self.debug: self.showOffsetArea(x, y, "Please check if red rectangle is within buy confirm's border", 'click confirm area')
         
-        self.requireShop()
+        self.requireShop(allow_dialog=True)
         adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x+xoff), str(y+yoff)], check=True, timeout=30)
         time.sleep(self.tap_sleep)
         return True
