@@ -112,7 +112,7 @@ class StatsWindow:
         share = spent / budget if budget else 0
         self.progress['text'] = f'{grouped(spent)} из {grouped(budget)} камней ({share:.0%})'
         self.bar.coords(self.fill, 0, 0, 400 * share, 8)
-        self.eta['text'] = self.remaining(spent, budget, data['status'])
+        self.eta['text'] = self.remaining(spent, budget, data['status'], silent)
         gold = 0
         for key, _, pack, price, rate in ITEMS:
             count, expected = data['purchases_attempted'].get(key, 0), spent / 3 * rate
@@ -124,8 +124,10 @@ class StatsWindow:
             note.config(text=f'{each} · {text}', fg=color)
         self.gold['text'] = f'Потрачено gold: {grouped(gold)}'
 
-    def remaining(self, spent, budget, status):
-        if status != 'running':
+    def remaining(self, spent, budget, status, silent):
+        if status != 'running' or silent > STALE_SECONDS:
+            # The time of a pause must not count into the speed after it.
+            self.samples = []
             return ''
         now = time.time()
         if self.samples and spent < self.samples[-1][1]:
