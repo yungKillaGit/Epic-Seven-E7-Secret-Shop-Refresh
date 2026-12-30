@@ -98,7 +98,7 @@ class E7ADBShopRefresh:
         self.debug = debug
         self.device_args = [] if ip_port is None else ['-s', ip_port]
         self.refresh_count = 0
-        self.keyboard_thread = threading.Thread(target=self.checkKeyPress)
+        self.keyboard_thread = threading.Thread(target=self.checkKeyPress, daemon=True)
         self.adb_path = os.path.join('adb-assets','platform-tools', 'adb')
         self.storage = E7Inventory()
         self.screenwidth = 1920
@@ -114,12 +114,18 @@ class E7ADBShopRefresh:
         self.loop_active = True
         self.end_of_refresh = False
         self.keyboard_thread.start()
-        self.refreshShop()
+        try:
+            self.refreshShop()
+        finally:
+            self.loop_active = False
+            self.end_of_refresh = True
+            self.keyboard_thread.join()
 
     #threads
     def checkKeyPress(self):
         while(self.loop_active and not self.end_of_refresh):
             self.loop_active = not keyboard.is_pressed(self.stop_refresh_key)
+            time.sleep(0.05)
         self.loop_active = False
         print('Shop refresh terminated!')
 
@@ -129,7 +135,7 @@ class E7ADBShopRefresh:
         sliding_time = 1.5
         #stat track
         start_time = time.time()
-        milestone = self.budget//10
+        milestone = self.budget//10 if self.budget is not None else 0
         #swipe location
         x1 = 0.6250 * self.screenwidth
         y1 = 0.7481 * self.screenheight
@@ -159,7 +165,7 @@ class E7ADBShopRefresh:
                 self.showOffsetArea(x1, y1, "Please check if red rectangle is in a scrollable area", "start scroll area")    
 
             xoff, yoff = self.generateOffset()
-            adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'swipe', str(x1+xoff), str(y1+yoff), str(x1+xoff), str(y2+yoff)])
+            adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'swipe', str(x1+xoff), str(y1+yoff), str(x1+xoff), str(y2+yoff)], check=True, timeout=30)
             #wait for action to complete
             time.sleep(1)
 
@@ -173,23 +179,22 @@ class E7ADBShopRefresh:
                     value.count += 1
 
             #print every 10% progress
-            if self.budget >= 30 and self.refresh_count*3 >= milestone and not self.debug:
+            if self.budget is not None and self.budget >= 30 and self.refresh_count*3 >= milestone and not self.debug:
                 sys.stdout.write(' ' * 80 + '\r')
                 sys.stdout.write(f'{int(milestone/self.budget*100)}% {self.storage.getStatusString()}\r')
                 sys.stdout.flush()
                 milestone += self.budget//10
             
             if not self.loop_active: break
-            if self.budget:
-                if self.refresh_count >= self.budget//3:
-                    break
+            if self.budget is not None and (self.refresh_count + 1) * 3 > self.budget:
+                break
 
-            self.clickRefresh()
-            self.refresh_count += 1
+            if self.clickRefresh():
+                self.refresh_count += 1
         
         self.end_of_refresh = True
         self.loop_active = False
-        if self.refresh_count*3 != self.budget: print('100%') 
+        if self.budget is not None and self.refresh_count * 3 >= self.budget - 2: print('100%') 
         duration = time.time()-start_time
         self.storage.writeToCSV(duration=duration, skystone_spent=self.refresh_count*3)
         self.printResult()
@@ -202,7 +207,7 @@ class E7ADBShopRefresh:
         print('Skystone spent:', self.refresh_count*3)
 
     def checkScreenDimension(self):
-        adb_process = subprocess.run([self.adb_path] + self.device_args + ['exec-out', 'screencap','-p'], stdout=subprocess.PIPE)
+        adb_process = subprocess.run([self.adb_path] + self.device_args + ['exec-out', 'screencap','-p'], stdout=subprocess.PIPE, check=True, timeout=30)
         byte_image = BytesIO(adb_process.stdout)
         pil_image = Image.open(byte_image)
         pil_image = np.array(pil_image)
@@ -215,19 +220,21 @@ class E7ADBShopRefresh:
             sys.exit(0)
 
     def takeScreenshot(self):
-        adb_process = subprocess.run([self.adb_path] + self.device_args + ['exec-out', 'screencap','-p'], stdout=subprocess.PIPE)
+        adb_process = subprocess.run([self.adb_path] + self.device_args + ['exec-out', 'screencap','-p'], stdout=subprocess.PIPE, check=True, timeout=30)
         img_array = np.frombuffer(adb_process.stdout, dtype=np.uint8)
         screenshot = cv2.imdecode(img_array, cv2.IMREAD_GRAYSCALE)
         # ims = cv2.resize(screenshot, (960, 540))
         # cv2.imshow('image window', ims)
         # cv2.waitKey(0)
         # cv2.destroyAllWindows()
+        if screenshot is None:
+            raise RuntimeError('ADB returned an invalid screenshot')
         return screenshot
     
     def showOffsetArea(self, x, y, imshow_title = "Debug", text_desc = ''):
 
         #Grab a color image
-        adb_process = subprocess.run([self.adb_path] + self.device_args + ['exec-out', 'screencap','-p'], stdout=subprocess.PIPE)
+        adb_process = subprocess.run([self.adb_path] + self.device_args + ['exec-out', 'screencap','-p'], stdout=subprocess.PIPE, check=True, timeout=30)
         img_array = np.frombuffer(adb_process.stdout, dtype=np.uint8)
         ims = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
         
@@ -290,19 +297,19 @@ class E7ADBShopRefresh:
         #newshop
         x = self.screenwidth * 0.0411
         y = self.screenheight * 0.3835
-        adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x), str(y)])
+        adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x), str(y)], check=True, timeout=30)
         time.sleep(0.5)
 
         #oldshop
         x = self.screenwidth * 0.4406
         y = self.screenheight * 0.2462
-        adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x), str(y)])
+        adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x), str(y)], check=True, timeout=30)
         time.sleep(0.5)
 
         #newshop
         x = self.screenwidth * 0.0411
         y = self.screenheight * 0.3835
-        adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x), str(y)])
+        adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x), str(y)], check=True, timeout=30)
         time.sleep(0.5)
 
     def clickBuy(self, pos):
@@ -315,7 +322,7 @@ class E7ADBShopRefresh:
         #debug
         if self.debug: self.showOffsetArea(x, y, "Please check if red rectangle is within buy button's border", "click buy area")
 
-        adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x+xoff), str(y+yoff)])
+        adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x+xoff), str(y+yoff)], check=True, timeout=30)
         time.sleep(self.tap_sleep)
 
         #confirm
@@ -326,7 +333,7 @@ class E7ADBShopRefresh:
         #debug
         if self.debug: self.showOffsetArea(x, y, "Please check if red rectangle is within buy button's border", "click buy area")
 
-        adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x+xoff), str(y+yoff)])
+        adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x+xoff), str(y+yoff)], check=True, timeout=30)
         time.sleep(self.tap_sleep)
         #loading sleep
         time.sleep(1)
@@ -339,7 +346,7 @@ class E7ADBShopRefresh:
         #debug
         if self.debug: self.showOffsetArea(x, y, "Please check if red rectangle is within refresh button's border", 'click refresh area')
 
-        adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x+xoff), str(y+yoff)])
+        adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x+xoff), str(y+yoff)], check=True, timeout=30)
         time.sleep(self.tap_sleep)
 
         if not self.loop_active: return
@@ -351,8 +358,9 @@ class E7ADBShopRefresh:
         #debug
         if self.debug: self.showOffsetArea(x, y, "Please check if red rectangle is within buy confirm's border", 'click confirm area')
         
-        adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x+xoff), str(y+yoff)])
+        adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x+xoff), str(y+yoff)], check=True, timeout=30)
         time.sleep(self.tap_sleep)
+        return True
 
 def getDevices(print_output):
         check_devices = subprocess.run([adb_path, 'devices'], capture_output=True, text=True)
