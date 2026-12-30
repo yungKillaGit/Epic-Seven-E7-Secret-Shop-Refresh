@@ -12,6 +12,8 @@ import numpy as np
 import keyboard
 import random
 import configparser
+import json
+import ctypes
 
 class E7Item:
     def __init__(self, image=None, price=0, count=0):
@@ -98,6 +100,7 @@ class E7ADBShopRefresh:
         self.debug = debug
         self.device_args = [] if ip_port is None else ['-s', ip_port]
         self.refresh_count = 0
+        self.pending_action = None
         self.keyboard_thread = (threading.Thread(target=self.checkKeyPress, daemon=True)
                                 if self.stop_refresh_key else None)
         self.adb_path = os.path.join('adb-assets','platform-tools', 'adb')
@@ -108,19 +111,34 @@ class E7ADBShopRefresh:
 
         self.storage.addItem('cov.png', 'Covenant bookmark', 184000)
         self.storage.addItem('mys.png', 'Mystic medal', 280000)
+        self.shop_title = cv2.imread(os.path.join('adb-assets', 'shop-title.png'), cv2.IMREAD_GRAYSCALE)
+        if self.shop_title is None:
+            raise RuntimeError('Missing shop-title.png')
 
     def start(self):
         self.loop_active = True
         self.end_of_refresh = False
         if self.keyboard_thread is not None:
             self.keyboard_thread.start()
+        start_time = time.monotonic()
+        self.writeCheckpoint('running')
+        # Keep Windows awake only for the lifetime of this run.
+        if os.name == 'nt':
+            ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
+        completed = False
         try:
             self.refreshShop()
+            completed = True
         finally:
             self.loop_active = False
             self.end_of_refresh = True
+            if os.name == 'nt':
+                ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
             if self.keyboard_thread is not None:
                 self.keyboard_thread.join()
+            self.writeCheckpoint('finished' if completed else 'interrupted')
+            self.storage.writeToCSV(duration=time.monotonic()-start_time, skystone_spent=self.refresh_count*3)
+            self.printResult()
 
     #threads
     def checkKeyPress(self):
@@ -132,11 +150,9 @@ class E7ADBShopRefresh:
             time.sleep(0.05)
 
     def refreshShop(self):
-        self.clickShop()
+        self.waitForShop()
         #time needed for item to drop in after refresh (0.5 second loading + drop 1 second)
         sliding_time = 1.5
-        #stat track
-        start_time = time.time()
         milestone = self.budget//10 if self.budget is not None else 0
         #swipe location
         x1 = 0.6250 * self.screenwidth
@@ -150,13 +166,18 @@ class E7ADBShopRefresh:
 
             if not self.loop_active: break
             #look at shop (page 1)
-            screenshot = self.takeScreenshot()
+            screenshot = self.waitForShop()
+            if screenshot is None: break
             #print(len(self.storage.inventory.items()))
             for key, value in self.storage.inventory.items():
                 pos = self.findItemPosition(screenshot, value.image)
                 if pos is not None:
+                    self.pending_action = f'buy {key}'
+                    self.writeCheckpoint('running')
                     self.clickBuy(pos)
                     value.count += 1
+                    self.pending_action = None
+                    self.writeCheckpoint('running')
                     brought.add(key)
 
             if not self.loop_active: break
@@ -166,6 +187,7 @@ class E7ADBShopRefresh:
             if self.debug:
                 self.showOffsetArea(x1, y1, "Please check if red rectangle is in a scrollable area", "start scroll area")    
 
+            self.requireShop()
             xoff, yoff = self.generateOffset()
             adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'swipe', str(x1+xoff), str(y1+yoff), str(x1+xoff), str(y2+yoff)], check=True, timeout=30)
             #wait for action to complete
@@ -173,12 +195,17 @@ class E7ADBShopRefresh:
 
             if not self.loop_active: break
             #look at shop (page 2)
-            screenshot = self.takeScreenshot()
+            screenshot = self.waitForShop()
+            if screenshot is None: break
             for key, value in self.storage.inventory.items():
                 pos = self.findItemPosition(screenshot, value.image)
                 if pos is not None and key not in brought:
+                    self.pending_action = f'buy {key}'
+                    self.writeCheckpoint('running')
                     self.clickBuy(pos)
                     value.count += 1
+                    self.pending_action = None
+                    self.writeCheckpoint('running')
 
             #print every 10% progress
             if self.budget is not None and self.budget >= 30 and self.refresh_count*3 >= milestone and not self.debug:
@@ -191,16 +218,30 @@ class E7ADBShopRefresh:
             if self.budget is not None and (self.refresh_count + 1) * 3 > self.budget:
                 break
 
+            self.pending_action = 'refresh'
+            self.writeCheckpoint('running')
             if self.clickRefresh():
                 self.refresh_count += 1
+                self.pending_action = None
+                self.writeCheckpoint('running')
         
         self.end_of_refresh = True
         self.loop_active = False
         if self.budget is not None and self.refresh_count * 3 >= self.budget - 2: print('100%') 
-        duration = time.time()-start_time
-        self.storage.writeToCSV(duration=duration, skystone_spent=self.refresh_count*3)
-        self.printResult()
     
+    def writeCheckpoint(self, status):
+        folder = 'ShopRefreshHistory'
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, 'ADB_checkpoint.json')
+        temporary = path + '.tmp'
+        data = {'status': status, 'budget': self.budget,
+                'skystone_attempted': self.refresh_count * 3,
+                'purchases_attempted': {key: value.count for key, value in self.storage.inventory.items()},
+                'pending_action': self.pending_action}
+        with open(temporary, 'w', encoding='utf-8') as file:
+            json.dump(data, file, indent=2)
+        os.replace(temporary, path)
+
     #helper function
     def printResult(self):
         print('\n---Result---')
@@ -233,6 +274,46 @@ class E7ADBShopRefresh:
             raise RuntimeError('ADB returned an invalid screenshot')
         return screenshot
     
+    def isShopScreen(self, screenshot):
+        if screenshot is None or screenshot.shape != (self.screenheight, self.screenwidth):
+            return False
+        region = screenshot[0:100, 60:340]
+        result = cv2.matchTemplate(region, self.shop_title, cv2.TM_CCOEFF_NORMED)
+        return cv2.minMaxLoc(result)[1] >= 0.85
+
+    def requireShop(self):
+        if not self.isShopScreen(self.takeScreenshot()):
+            raise RuntimeError('Shop is not visible. Stopped before sending another action; verify the last action and budget before resuming.')
+
+    def waitForShop(self):
+        last_launch = 0
+        waiting = False
+        while self.loop_active:
+            try:
+                screenshot = self.takeScreenshot()
+                if self.isShopScreen(screenshot):
+                    if waiting:
+                        print('Shop is visible again; resuming.')
+                    return screenshot
+                if not waiting:
+                    print('Shop is not visible; paused. Open Secret Shop to resume.')
+                    waiting = True
+                if time.monotonic() - last_launch >= 30:
+                    result = subprocess.run([self.adb_path] + self.device_args + ['shell', 'pidof', 'com.stove.epic7.google'], capture_output=True, timeout=30)
+                    if not result.stdout.strip():
+                        print('Game is not running; requesting launch. Return to Secret Shop to resume.')
+                        subprocess.run([self.adb_path] + self.device_args + ['shell', 'monkey', '-p', 'com.stove.epic7.google', '1'], capture_output=True, timeout=30)
+                    last_launch = time.monotonic()
+            except (subprocess.SubprocessError, OSError, RuntimeError) as exc:
+                if not waiting:
+                    print(f'Waiting for ADB / shop: {exc}')
+                    waiting = True
+                if self.ip_port and time.monotonic() - last_launch >= 30:
+                    subprocess.run([self.adb_path, 'connect', self.ip_port], capture_output=True, timeout=30)
+                    last_launch = time.monotonic()
+            time.sleep(3)
+        return None
+
     def showOffsetArea(self, x, y, imshow_title = "Debug", text_desc = ''):
 
         #Grab a color image
@@ -335,6 +416,7 @@ class E7ADBShopRefresh:
         #debug
         if self.debug: self.showOffsetArea(x, y, "Please check if red rectangle is within buy button's border", "click buy area")
 
+        self.requireShop()
         adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x+xoff), str(y+yoff)], check=True, timeout=30)
         time.sleep(self.tap_sleep)
 
@@ -346,6 +428,7 @@ class E7ADBShopRefresh:
         #debug
         if self.debug: self.showOffsetArea(x, y, "Please check if red rectangle is within buy button's border", "click buy area")
 
+        self.requireShop()
         adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x+xoff), str(y+yoff)], check=True, timeout=30)
         time.sleep(self.tap_sleep)
         #loading sleep
@@ -359,6 +442,7 @@ class E7ADBShopRefresh:
         #debug
         if self.debug: self.showOffsetArea(x, y, "Please check if red rectangle is within refresh button's border", 'click refresh area')
 
+        self.requireShop()
         adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x+xoff), str(y+yoff)], check=True, timeout=30)
         time.sleep(self.tap_sleep)
 
@@ -371,6 +455,7 @@ class E7ADBShopRefresh:
         #debug
         if self.debug: self.showOffsetArea(x, y, "Please check if red rectangle is within buy confirm's border", 'click confirm area')
         
+        self.requireShop()
         adb_process = subprocess.run([self.adb_path] + self.device_args + ['shell', 'input', 'tap', str(x+xoff), str(y+yoff)], check=True, timeout=30)
         time.sleep(self.tap_sleep)
         return True

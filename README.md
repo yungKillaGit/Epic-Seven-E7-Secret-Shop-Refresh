@@ -177,3 +177,9 @@ By not setting a skystone budget, the program will run till ESC is pressed
 You can toggle on and off hint which is a live counter of the items purchased
 
 by turning off auto placement, you can move the emulator to another monitor (After turning this off, make sure the entire emulator window stays on-screen)
+
+### ADB interruption handling
+
+The ADB script waits until the English Secret Shop title is visible before it starts or resumes a cycle. If the game process disappears while waiting, it requests that Android launch the game again. Return to Secret Shop to resume; the script does not navigate login or menus automatically. If the shop disappears during an action, the script stops to avoid repeating an uncertain purchase or refresh.
+
+During each run `ShopRefreshHistory/ADB_checkpoint.json` records the current budget, attempted purchases and refreshes, and any action in progress. The file is overwritten when a new run starts. On interruption, inspect it and the in-game currency before starting again: ADB command success and the counters do not prove that the game completed an action. The summary is also written to the CSV on normal exit or an exception. Windows sleep is inhibited only while the script runs.
