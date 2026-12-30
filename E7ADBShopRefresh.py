@@ -107,8 +107,7 @@ class E7ADBShopRefresh:
 
         self.storage.addItem('cov.png', 'Covenant bookmark', 184000)
         self.storage.addItem('mys.png', 'Mystic medal', 280000)
-        if self.debug:
-            self.storage.addItem('fb.png', 'Friendship bookmark', 18000)
+        self.storage.addItem('friendship-points.png', 'Friendship points', 18000)
 
     def start(self):
         self.loop_active = True
@@ -281,16 +280,27 @@ class E7ADBShopRefresh:
         return (0, 0)
 
     def findItemPosition(self, screen_image, item_image):
-        result = cv2.matchTemplate(screen_image, item_image, cv2.TM_CCOEFF_NORMED)
-        loc = np.where(result >= 0.75)
-        
-        #find location of item
-        if loc[0].size > 0:
-            x = loc[1][0] + self.screenwidth * 0.4718
-            y = loc[0][0] + self.screenheight * 0.1000
-            pos = (x, y)
-            return pos
-        return None
+        # Search only the item column so reward popups cannot be mistaken for shop rows.
+        x1, y1, x2, y2 = 780, 110, 1000, 1000
+        area = screen_image[y1:y2, x1:x2]
+        result = cv2.matchTemplate(area, item_image, cv2.TM_CCOEFF_NORMED)
+        while True:
+            _, score, _, (x, y) = cv2.minMaxLoc(result)
+            if score < 0.75:
+                return None
+            item_x, item_y = x + x1, y + y1
+            click_x = item_x + self.screenwidth * 0.4718
+            click_y = item_y + self.screenheight * 0.1000
+            # Sold-out buttons are dark; never buy from a partial or dimmed row.
+            top, bottom = int(click_y - 30), int(click_y + 30)
+            if top >= 110 and bottom <= self.screenheight and 0 <= item_x < 1000:
+                button = screen_image[top:bottom, 1600:1860]
+                if button.size and np.mean(button) >= 35:
+                    return (click_x, click_y)
+            # Suppress nearby matches for the same row before trying another.
+            left, right = max(0, x - 70), min(result.shape[1], x + 71)
+            top, bottom = max(0, y - 70), min(result.shape[0], y + 71)
+            result[top:bottom, left:right] = -1
 
     #macro
     def clickShop(self):
