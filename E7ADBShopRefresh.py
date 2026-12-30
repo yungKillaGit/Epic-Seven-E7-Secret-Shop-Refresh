@@ -98,7 +98,8 @@ class E7ADBShopRefresh:
         self.debug = debug
         self.device_args = [] if ip_port is None else ['-s', ip_port]
         self.refresh_count = 0
-        self.keyboard_thread = threading.Thread(target=self.checkKeyPress, daemon=True)
+        self.keyboard_thread = (threading.Thread(target=self.checkKeyPress, daemon=True)
+                                if self.stop_refresh_key else None)
         self.adb_path = os.path.join('adb-assets','platform-tools', 'adb')
         self.storage = E7Inventory()
         self.screenwidth = 1920
@@ -111,21 +112,24 @@ class E7ADBShopRefresh:
     def start(self):
         self.loop_active = True
         self.end_of_refresh = False
-        self.keyboard_thread.start()
+        if self.keyboard_thread is not None:
+            self.keyboard_thread.start()
         try:
             self.refreshShop()
         finally:
             self.loop_active = False
             self.end_of_refresh = True
-            self.keyboard_thread.join()
+            if self.keyboard_thread is not None:
+                self.keyboard_thread.join()
 
     #threads
     def checkKeyPress(self):
-        while(self.loop_active and not self.end_of_refresh):
-            self.loop_active = not keyboard.is_pressed(self.stop_refresh_key)
+        while self.loop_active and not self.end_of_refresh:
+            if keyboard.is_pressed(self.stop_refresh_key):
+                self.loop_active = False
+                print(f'Stop key pressed: {self.stop_refresh_key}')
+                break
             time.sleep(0.05)
-        self.loop_active = False
-        print('Shop refresh terminated!')
 
     def refreshShop(self):
         self.clickShop()
